@@ -480,17 +480,18 @@ Json::Value QubicRpcMethods::getTransfers(const Json::Value& filterParams) {
         // Apply identity filter if specified (JSON-RPC extension)
         if (hasIdentityFilter) {
             bool match = false;
-            if (logEntry.isMember("source") && logEntry["source"].asString() == identity) {
+            const Json::Value& body = logEntry["body"];
+            if (body.isMember("from") && body["from"].asString() == identity) {
                 match = true;
             }
-            if (logEntry.isMember("destination") && logEntry["destination"].asString() == identity) {
+            if (body.isMember("to") && body["to"].asString() == identity) {
                 match = true;
             }
             if (!match) continue;
 
             // Add direction field for identity-filtered results
             Json::Value enrichedEntry = logEntry;
-            if (logEntry.isMember("source") && logEntry["source"].asString() == identity) {
+            if (body.isMember("from") && body["from"].asString() == identity) {
                 enrichedEntry["direction"] = "outgoing";
             } else {
                 enrichedEntry["direction"] = "incoming";
