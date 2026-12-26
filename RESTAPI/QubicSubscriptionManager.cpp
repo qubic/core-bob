@@ -1517,16 +1517,28 @@ void QubicSubscriptionManager::performLogsCatchUp(
         const int64_t QUEUE_THRESHOLD = 10000;  // Start queuing when within this range
 
         int64_t currentLogId = fromLogId;
+        // Catch-up walks forward across epoch boundaries: it starts at the resume
+        // epoch and advances through every epoch up to the live one. Resuming with
+        // an earlier-epoch cursor (e.g. a reconnect across an epoch flip) must not
+        // stop at that epoch's head, or the newer epoch's pre-reconnect logs (stored
+        // under a later epoch, never fetched and never queued) are skipped forever.
+        uint16_t catchUpEpoch = epoch;
         TickData td{0};
         LogRangesPerTxInTick lr{-1};
         std::vector<int> logTxOrder;
 
-        // End-epoch fallback ranges, loaded once (per-log refetch of 64KB blobs too heavy).
+        // End-epoch fallback ranges, (re)loaded per epoch (per-log refetch of 64KB blobs too heavy).
         uint32_t endEpochTick = 0;
-        db_get_u32("end_epoch_tick:" + std::to_string(epoch), endEpochTick);
         LogRangesPerTxInTick endLr{-1};
         std::vector<int> endLrOrder;
         bool endLrLoaded = false;
+        auto loadEndEpochState = [&](uint16_t ep) {
+            endEpochTick = 0;
+            db_get_u32("end_epoch_tick:" + std::to_string(ep), endEpochTick);
+            endLrOrder.clear();
+            endLrLoaded = false;
+        };
+        loadEndEpochState(catchUpEpoch);
 
         while (true) {
             // Check if shutdown is requested
@@ -1555,28 +1567,49 @@ void QubicSubscriptionManager::performLogsCatchUp(
                 subType = it->second.type;
             }
 
-            // Get current latest log ID
-            int64_t latestLogId = db_get_latest_log_id(epoch);
+            // Which epoch are we currently replaying, and is it the live one?
+            uint16_t liveEpoch = gCurrentProcessingEpoch.load();
+            bool isLiveEpoch = (catchUpEpoch >= liveEpoch);
+
+            // Get current latest log ID for the epoch being caught up.
+            int64_t latestLogId = db_get_latest_log_id(catchUpEpoch);
             if (latestLogId < 0) {
-                // No logs yet, wait and retry
+                if (!isLiveEpoch) {
+                    // Historical epoch with no retained logs: advance to the next.
+                    // NOTE: db_get_latest_log_id is redis-only, so an epoch whose
+                    // status key has been evicted reads -1 and is skipped. That only
+                    // affects DEEP historical resumes; a reconnect across one boundary
+                    // (the common case) still has both epochs' status keys present.
+                    catchUpEpoch++;
+                    currentLogId = 0;              // logIds restart at 0 each epoch
+                    loadEndEpochState(catchUpEpoch);
+                    continue;
+                }
+                // Live epoch, no logs yet: wait and retry.
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
                 continue;
             }
 
-            // Check if we're within the queue threshold
-            int64_t remaining = latestLogId - currentLogId;
-            if (remaining <= QUEUE_THRESHOLD) {
-                // Start queuing real-time logs and continue catch-up
-                {
-                    std::unique_lock lock(mutex_);
-                    auto it = subscriptions_.find(subId);
-                    if (it != subscriptions_.end()) {
-                        it->second.lastLogId = currentLogId;
-                        // catchUpInProgress stays true, but now logs will be queued
+            // Queue mode (arm onNewLogs to buffer real-time logs into pendingLogs)
+            // applies ONLY to the live epoch: pendingLogs holds live logs of the
+            // CURRENT epoch, so arming it while replaying historical epochs would
+            // buffer them for the whole backfill. Live logs that arrive while we are
+            // still on a historical epoch are dropped from the stream, but they are
+            // stored under the live epoch and get replayed from the DB when we reach it.
+            if (isLiveEpoch) {
+                int64_t remaining = latestLogId - currentLogId;
+                if (remaining <= QUEUE_THRESHOLD) {
+                    {
+                        std::unique_lock lock(mutex_);
+                        auto it = subscriptions_.find(subId);
+                        if (it != subscriptions_.end()) {
+                            it->second.lastLogId = currentLogId;
+                            // catchUpInProgress stays true, but now logs will be queued
+                        }
                     }
+                    Logger::get()->debug("Logs catch-up {} entering queue mode at epoch {} logId {} (remaining: {})",
+                                        subId, catchUpEpoch, currentLogId, remaining);
                 }
-                Logger::get()->debug("Logs catch-up {} entering queue mode at logId {} (remaining: {})",
-                                    subId, currentLogId, remaining);
             }
 
             // Determine batch end
@@ -1596,7 +1629,7 @@ void QubicSubscriptionManager::performLogsCatchUp(
                 }
 
                 LogEvent log;
-                if (!db_try_get_log(epoch, static_cast<uint64_t>(logId), log)) {
+                if (!db_try_get_log(catchUpEpoch, static_cast<uint64_t>(logId), log)) {
                     // Log not found, skip
                     continue;
                 }
@@ -1623,7 +1656,7 @@ void QubicSubscriptionManager::performLogsCatchUp(
                     // Per-tick ranges miss END_EPOCH logs after key migration; use cached fallback.
                     if (!endLrLoaded) {
                         for (const char* prefix : {"end_epoch:log_ranges:", "backup_end_epoch:log_ranges:"}) {
-                            if (db_try_get_log_ranges_with_key(prefix + std::to_string(epoch), endLr)) {
+                            if (db_try_get_log_ranges_with_key(prefix + std::to_string(catchUpEpoch), endLr)) {
                                 endLrLoaded = true;
                                 endLrOrder = endLr.sort();
                                 break;
@@ -1690,13 +1723,24 @@ void QubicSubscriptionManager::performLogsCatchUp(
             // Send progress report periodically
             if (totalProcessed - lastProgressAt >= PROGRESS_INTERVAL) {
                 int64_t estimatedTotal = latestLogId - fromLogId + 1;
-                sendCatchUpProgress(conn, subId, totalProcessed, estimatedTotal, totalMatched, epoch, currentLogId - 1);
+                sendCatchUpProgress(conn, subId, totalProcessed, estimatedTotal, totalMatched, catchUpEpoch, currentLogId - 1);
                 lastProgressAt = totalProcessed;
             }
 
-            // Check if we've caught up
+            // Finished this epoch's logs.
             if (currentLogId > latestLogId) {
-                break;
+                if (catchUpEpoch < liveEpoch) {
+                    // More epochs between here and the live head: advance and keep
+                    // replaying from the next epoch's first log. This is what fixes
+                    // cross-epoch resume -- otherwise the newer epoch's head is skipped.
+                    Logger::get()->info("Logs catch-up {} finished epoch {} (to logId {}); advancing to epoch {}",
+                                        subId, catchUpEpoch, latestLogId, catchUpEpoch + 1);
+                    catchUpEpoch++;
+                    currentLogId = 0;
+                    loadEndEpochState(catchUpEpoch);
+                    continue;
+                }
+                break;   // reached the live epoch's head
             }
 
             // Small delay between batches
@@ -1735,7 +1779,7 @@ void QubicSubscriptionManager::performLogsCatchUp(
                     Logger::get()->info("Logs catch-up {} complete (processed={}, matched={})",
                                        subId, totalProcessed, totalMatched);
                     lock.unlock();
-                    sendCatchUpComplete(conn, subId, totalProcessed, totalMatched, epoch, currentLogId - 1);
+                    sendCatchUpComplete(conn, subId, totalProcessed, totalMatched, catchUpEpoch, currentLogId - 1);
                     return;
                 }
             }
@@ -1799,7 +1843,7 @@ void QubicSubscriptionManager::performLogsCatchUp(
                 }
             }
             if (wasCatchingUp) {
-                sendCatchUpComplete(conn, subId, totalProcessed, totalMatched, epoch, currentLogId - 1);
+                sendCatchUpComplete(conn, subId, totalProcessed, totalMatched, catchUpEpoch, currentLogId - 1);
             }
         }
         } catch (const std::exception& e) {
