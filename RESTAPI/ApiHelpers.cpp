@@ -211,6 +211,18 @@ uint16_t resolveEpochForTick(uint32_t tick) {
     return gCurrentProcessingEpoch.load();
 }
 
+bool discardTickDataIfVotedEmpty(uint32_t tick, const LogRangesPerTxInTick& lr, TickData& td) {
+    if (td.epoch == 0) return false; // nothing to discard
+    // Transaction logs prove the tick was not empty; skips loading the votes for most ticks.
+    for (int i = 0; i < NUMBER_OF_TRANSACTIONS_PER_TICK; ++i) {
+        if (lr.fromLogId[i] >= 0 && lr.length[i] > 0) return false;
+    }
+    bool notEnoughData = false;
+    if (!db_is_tick_empty(tick, notEnoughData)) return false;
+    td = TickData{};
+    return true;
+}
+
 void backfillTickTimeFromPrev(uint32_t tick, TickData& td) {
     TickData prev{};
     if (db_try_get_tick_data(tick - 1, prev) && prev.epoch != 0) {

@@ -1119,7 +1119,8 @@ std::vector<TickVote> db_get_tick_votes_from_vtick(uint32_t tick) {
         }
 
         for (const auto &vote: fts.tv) {
-            votes.push_back(vote);
+            // Slots of computors whose vote was never received are zeroed; don't count them as votes.
+            if (vote.tick == tick) votes.push_back(vote);
         }
         return votes;
     } catch (const std::exception &e) {
@@ -2165,6 +2166,11 @@ bool db_is_tick_empty(uint32_t tick, bool& notEnoughData) {
     for (const auto &vote: votes) {
         digestCounts[vote.transactionDigest]++;
     }
+    // 226 empty votes decide the tick, even if more computors voted for the same non-empty digest.
+    auto emptyVotes = digestCounts.find(m256i::zero());
+    if (emptyVotes != digestCounts.end() && emptyVotes->second >= 226) {
+        return true;
+    }
     int voteCount = 0;
     m256i agreedTransactionDigest = m256i::zero();
     for (const auto &[digest, count]: digestCounts) {
@@ -2172,11 +2178,6 @@ bool db_is_tick_empty(uint32_t tick, bool& notEnoughData) {
             voteCount = count;
             agreedTransactionDigest = digest;
         }
-    }
-    if (agreedTransactionDigest == m256i::zero() && voteCount >= 226) {
-        // quorum agree empty tick
-        notEnoughData = false; // have enough data
-        return true; // is empty tick
     }
     if (agreedTransactionDigest != m256i::zero() && voteCount >= 451) {
         // quorum agrees non-empty tick

@@ -170,6 +170,10 @@ std::string normalizeTopicIdentity(const std::string& input);
 int resolveTxIndexForLog(uint16_t epoch, uint32_t tick, uint64_t logId,
                          LogRangesPerTxInTick& lrOut);
 
+// Clears td if the quorum voted the tick empty, i.e. td is a leftover the network rejected.
+// Returns true if it was cleared. td is kept while there are not enough votes to decide.
+bool discardTickDataIfVotedEmpty(uint32_t tick, const LogRangesPerTxInTick& lr, TickData& td);
+
 // Fills td's tick and date fields from tick-1, for ticks lacking tick data.
 void backfillTickTimeFromPrev(uint32_t tick, TickData& td);
 

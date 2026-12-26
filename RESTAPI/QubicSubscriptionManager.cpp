@@ -1078,6 +1078,12 @@ void QubicSubscriptionManager::performCatchUp(
             LogRangesPerTxInTick lr{-1};
             bool logRangesAvailable = db_try_get_log_ranges(tick, lr);
 
+            // The DB can hold tick data the quorum rejected. Drop it like the indexer
+            // does for live ticks, otherwise a replay sends different timestamps than
+            // the live stream. Must run after `epoch` was taken from td. hasTickData stays
+            // true: the end-epoch backfill below would stamp the logs with the time of tick - 1.
+            ApiHelpers::discardTickDataIfVotedEmpty(tick, lr, td);
+
             // End-epoch overlap. The virtual end-tick of epoch N has the same
             // tick number as the init-tick of epoch N+1. At the boundary, the
             // previous epoch's `tick_log_range:<endTick>` and `log_ranges:<endTick>`
