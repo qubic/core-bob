@@ -585,7 +585,8 @@ std::string QubicSubscriptionManager::buildTickStreamJsonString(
     const std::vector<std::pair<LogEvent, int>>& matchedLogs,
     size_t totalTxs,
     size_t totalLogs,
-    bool includeInputData) const
+    bool includeInputData,
+    const std::vector<TickVote>& archivedVotes) const
 {
     bool hasNoTickData = (td.epoch == 0);
     bool isSkipped = QubicRpc::isTickSkipped(td, totalTxs > 0);
@@ -647,9 +648,16 @@ std::string QubicSubscriptionManager::buildTickStreamJsonString(
     }
 
     // Build logs array using the same format as qubic_getTransfers
+    // Without tick data the time comes from the votes; look it up once, not per log.
+    std::optional<uint64_t> quorumTime;
+    if (td.tick != tick && !matchedLogs.empty()) {
+        quorumTime = archivedVotes.empty() ? db_get_quorum_unixtime_from_votes(tick)
+                                           : db_get_quorum_unixtime_from_votes(archivedVotes);
+    }
     Json::Value logArray(Json::arrayValue);
     for (const auto& [log, txIndex] : matchedLogs) {
-        Json::Value logJson = log.parseToJsonValueWithExtraData(td, txIndex);
+        Json::Value logJson = log.parseToJsonValueWithExtraData(td, txIndex,
+            log.getTick() == tick ? quorumTime : std::nullopt);
         logArray.append(logJson);
     }
 
@@ -968,6 +976,7 @@ void QubicSubscriptionManager::performCatchUp(
         int64_t matchedTicks = 0;
         uint16_t lastEpoch = 0;
         const int64_t PROGRESS_INTERVAL = std::max<int64_t>(totalTicks / 20, 100); // ~5% or every 100 ticks
+        std::vector<TickVote> archivedVotes; // reused between ticks
 
         for (uint32_t tick = fromTick; tick <= toTick; ++tick) {
             // Check if shutdown is requested
@@ -1058,7 +1067,7 @@ void QubicSubscriptionManager::performCatchUp(
             // range. The skipEmptyTicks filter below still suppresses fully
             // empty ticks when the client opts in.
             TickData td{};
-            bool hasTickData = db_try_get_tick_data(tick, td);
+            bool hasTickData = db_try_get_tick_data(tick, td, archivedVotes);
 
             // Pick an epoch even when tick data is missing so log lookups
             // and downstream JSON fields remain meaningful.
@@ -1077,6 +1086,12 @@ void QubicSubscriptionManager::performCatchUp(
             // Get log ranges
             LogRangesPerTxInTick lr{-1};
             bool logRangesAvailable = db_try_get_log_ranges(tick, lr);
+
+            // The DB can hold tick data the quorum rejected. Drop it like the indexer
+            // does for live ticks, otherwise a replay sends different timestamps than
+            // the live stream. Must run after `epoch` was taken from td. hasTickData stays
+            // true: the end-epoch backfill below would stamp the logs with the time of tick - 1.
+            ApiHelpers::discardTickDataIfVotedEmpty(tick, lr, archivedVotes, td);
 
             // End-epoch overlap. The virtual end-tick of epoch N has the same
             // tick number as the init-tick of epoch N+1. At the boundary, the
@@ -1243,7 +1258,7 @@ void QubicSubscriptionManager::performCatchUp(
                 tick, epoch, true, td,
                 matchedTxs, matchedLogs,
                 totalTxs, logs.size() + endEpochLogs.size(),
-                filter.includeInputData);
+                filter.includeInputData, archivedVotes);
 
             std::string msg = "{\"jsonrpc\":\"2.0\",\"method\":\"qubic_subscription\",\"params\":{\"subscription\":\"" +
                               subId + "\",\"result\":" + tickJsonStr + "}}";

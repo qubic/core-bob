@@ -4,6 +4,7 @@
 #include "stdint.h"
 #include "GlobalVar.h"
 #include <json/json.h>
+#include <optional>
 // ---- Data Structures to be Stored ----
 
 struct LogEvent {
@@ -147,7 +148,9 @@ public:
 
     std::string parseToJsonWithExtraData(const TickData& td, const int txIndex) const;
     // if txIndex is -1, it will return unknown tx
-    Json::Value parseToJsonValueWithExtraData(const TickData& td, const int txIndex) const;
+    // quorumTime: timestamp to use if td is not the data of this tick; read from the votes if not given
+    Json::Value parseToJsonValueWithExtraData(const TickData& td, const int txIndex,
+                                              std::optional<uint64_t> quorumTime = std::nullopt) const;
     std::string parseToJsonStr() const;
     std::string parseToJsonForEndEpoch(uint32_t endEpochTick, const std::string& timestamp) const;
     // Canonical qubic-native JSON representation (with body fields under

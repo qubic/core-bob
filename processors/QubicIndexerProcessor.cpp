@@ -423,8 +423,7 @@ void indexVerifiedTicks()
         // to make sure WAL has been flushed properly, in this thread, we also need to check all votes
         // to confirm that TickData is empty/non-empty
         int retryCount = 0;
-        int voteCount = 0;
-        m256i agreedTransactionDigest = m256i::zero();
+        bool isEmptyTick = false;
         while (1) {
             if (retryCount++ >= 1000) {
                 Logger::get()->error(
@@ -440,28 +439,14 @@ void indexVerifiedTicks()
                 continue;
             }
 
-            // Count votes by transactionDigest
-            std::map<m256i, int> digestCounts;
-            for (const auto &vote: votes) {
-                digestCounts[vote.transactionDigest]++;
-            }
-
-            // Find the digest with maximum votes
-            voteCount = 0;
-            agreedTransactionDigest = m256i::zero();
-            for (const auto &[digest, count]: digestCounts) {
-                if (count > voteCount) {
-                    voteCount = count;
-                    agreedTransactionDigest = digest;
-                }
-            }
-            if (agreedTransactionDigest == m256i::zero() && voteCount >= 226) break;
-            if (agreedTransactionDigest != m256i::zero() && voteCount >= 451) break;
+            bool notEnoughData = false;
+            isEmptyTick = db_is_tick_empty(votes, notEnoughData);
+            if (!notEnoughData) break;
             SLEEP(10);
         }
         // finish getting the votes and quorum, now we can ensure what to do
         TickData td {};
-        if (agreedTransactionDigest == m256i::zero()) {
+        if (isEmptyTick) {
             // empty tick
         } else {
             // non-empty tick
