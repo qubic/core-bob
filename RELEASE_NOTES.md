@@ -7,6 +7,10 @@ behavior.
 
 For exact commit boundaries, see `git log v<a>..v<b>`.
 ---
+## 1.5.21
+- Fix bug: wrong timestamp in WS
+- Improve stability
+
 ## 1.5.20
 - Fix bug: logs of empty ticks not being indexed or streamed
 - Update documents and comments
