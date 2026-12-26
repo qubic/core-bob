@@ -213,7 +213,8 @@ private:
                                           const std::vector<StreamTx>& matchedTxs,
                                           const std::vector<std::pair<LogEvent, int>>& matchedLogs,
                                           size_t totalTxs, size_t totalLogs,
-                                          bool includeInputData) const;
+                                          bool includeInputData,
+                                          const std::vector<TickVote>& archivedVotes = {}) const;
 
     mutable std::shared_mutex mutex_;
 

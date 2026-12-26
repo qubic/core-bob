@@ -1644,9 +1644,10 @@ TEST_F(DbTest, IsTickEmpty_EmptyQuorumWithMoreNonEmptyVotes_ReturnsTrue) {
 // Archived ticks keep a zeroed slot for every vote that was never received
 class ArchivedVotesTest : public DbTest {
 protected:
-    void archiveEmptyVotes(uint32_t tick, int count) {
+    void archiveEmptyVotes(uint32_t tick, int count, const TickData* td = nullptr) {
         auto full = std::make_unique<FullTickStruct>();
         memset((void*)full.get(), 0, sizeof(FullTickStruct));
+        if (td) full->td = *td;
         for (int i = 0; i < count; ++i) {
             std::string blob = makeVoteBlob(tick, i, 24, 1, 15, 10, 30, 0);
             memcpy((void*)&full->tv[i], blob.data(), sizeof(TickVote));
@@ -1712,7 +1713,7 @@ TEST_F(DbTest, DiscardTickData_VotedEmpty_Clears) {
         blobs.push_back(makeVoteBlob(tick, i, 24, 1, 15, 10, 0, 0));
     injectVotes(mockRedis, blobs);
     TickData td = makeTickData(tick);
-    EXPECT_TRUE(ApiHelpers::discardTickDataIfVotedEmpty(tick, makeEndTickOnlyRanges(), td));
+    EXPECT_TRUE(ApiHelpers::discardTickDataIfVotedEmpty(tick, makeEndTickOnlyRanges(), {}, td));
     EXPECT_EQ(td.epoch, 0);
     EXPECT_EQ(td.tick, 0u);
     EXPECT_TRUE(td.transactionDigests[0] == m256i::zero());
@@ -1727,7 +1728,7 @@ TEST_F(DbTest, DiscardTickData_VotedNonEmpty_Keeps) {
         blobs.push_back(makeVoteBlob(tick, i, 24, 1, 15, 10, 0, 0, digest));
     injectVotes(mockRedis, blobs);
     TickData td = makeTickData(tick);
-    EXPECT_FALSE(ApiHelpers::discardTickDataIfVotedEmpty(tick, makeEndTickOnlyRanges(), td));
+    EXPECT_FALSE(ApiHelpers::discardTickDataIfVotedEmpty(tick, makeEndTickOnlyRanges(), {}, td));
     EXPECT_EQ(td.epoch, 245);
     EXPECT_EQ(td.tick, tick);
 }
@@ -1739,14 +1740,14 @@ TEST_F(DbTest, DiscardTickData_NotEnoughVotes_Keeps) {
         blobs.push_back(makeVoteBlob(tick, i, 24, 1, 15, 10, 0, 0));
     injectVotes(mockRedis, blobs);
     TickData td = makeTickData(tick);
-    EXPECT_FALSE(ApiHelpers::discardTickDataIfVotedEmpty(tick, makeEndTickOnlyRanges(), td));
+    EXPECT_FALSE(ApiHelpers::discardTickDataIfVotedEmpty(tick, makeEndTickOnlyRanges(), {}, td));
     EXPECT_EQ(td.epoch, 245);
 }
 
 TEST_F(DbTest, DiscardTickData_NoTickData_DoesNotLoadVotes) {
     EXPECT_CALL(mockRedis, mget(_, _, _)).Times(0);
     TickData td{};
-    EXPECT_FALSE(ApiHelpers::discardTickDataIfVotedEmpty(5, makeEndTickOnlyRanges(), td));
+    EXPECT_FALSE(ApiHelpers::discardTickDataIfVotedEmpty(5, makeEndTickOnlyRanges(), {}, td));
 }
 
 TEST_F(DbTest, DiscardTickData_HasTransactionLogs_KeepsWithoutLoadingVotes) {
@@ -1756,8 +1757,35 @@ TEST_F(DbTest, DiscardTickData_HasTransactionLogs_KeepsWithoutLoadingVotes) {
     lr.fromLogId[3] = 40;
     lr.length[3] = 2;
     TickData td = makeTickData(tick);
-    EXPECT_FALSE(ApiHelpers::discardTickDataIfVotedEmpty(tick, lr, td));
+    EXPECT_FALSE(ApiHelpers::discardTickDataIfVotedEmpty(tick, lr, {}, td));
     EXPECT_EQ(td.epoch, 245);
+}
+
+TEST_F(ArchivedVotesTest, RejectedTickData_DiscardedWithSingleArchiveRead) {
+    constexpr uint32_t tick = 5;
+    const TickData rejected = makeTickData(tick);
+    archiveEmptyVotes(tick, 340, &rejected);
+    EXPECT_CALL(mockRedis, mget(_, _, _)).Times(0);
+    EXPECT_CALL(mockKvrocks, get("vtick:5")).Times(1).WillOnce(Return(sw::redis::OptionalString(archived)));
+
+    TickData td{};
+    std::vector<TickVote> votes;
+    ASSERT_TRUE(db_try_get_tick_data(tick, td, votes));
+    EXPECT_EQ(td.epoch, 245);
+    EXPECT_EQ(votes.size(), 340u);
+    EXPECT_TRUE(ApiHelpers::discardTickDataIfVotedEmpty(tick, makeEndTickOnlyRanges(), votes, td));
+    EXPECT_EQ(td.epoch, 0);
+    EXPECT_EQ(db_get_quorum_unixtime_from_votes(votes), 1705314600u); // vote time, not td's
+}
+
+TEST_F(DbTest, TryGetTickData_NotArchived_ClearsVotesOfPreviousTick) {
+    EXPECT_CALL(mockRedis, get("tick_data:5")).WillOnce(Return(sw::redis::OptionalString{}));
+    EXPECT_CALL(mockKvrocks, get("vtick:5")).WillOnce(Return(sw::redis::OptionalString{}));
+    TickData td = makeTickData(4);
+    std::vector<TickVote> votes(3);
+    EXPECT_FALSE(db_try_get_tick_data(5, td, votes));
+    EXPECT_TRUE(votes.empty());
+    EXPECT_EQ(td.epoch, 0);
 }
 
 // ---------------------------------------------------------------------------

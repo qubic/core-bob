@@ -393,11 +393,15 @@ bool db_get_tick_data(uint32_t tick, TickData& data);
  * - 0 if no quorum is reached or on error
  */
 uint64_t db_get_quorum_unixtime_from_votes(uint32_t tick);
+// same, for votes that are already loaded
+uint64_t db_get_quorum_unixtime_from_votes(const std::vector<TickVote>& votes);
 
 // checking if a tick is empty
 // return true if quorum agrees that tick is empty
 // false also mean unknown, notEnoughData will be true in that case
 bool db_is_tick_empty(uint32_t tick, bool& notEnoughData);
+// same, for votes that are already loaded
+bool db_is_tick_empty(const std::vector<TickVote>& votes, bool& notEnoughData);
 
 /**
  * Retrieve the raw binary data of a transaction by
@@ -491,6 +495,9 @@ bool db_key_exists(const std::string &key);
 bool db_update_field(const std::string key, const std::string field, const std::string value);
 
 bool db_try_get_tick_data(uint32_t tick, TickData& data);
+// Same, but also returns the votes if the tick is archived, so the archive is only read once.
+// archivedVotes is empty if the data came from KeyDB.
+bool db_try_get_tick_data(uint32_t tick, TickData& data, std::vector<TickVote>& archivedVotes);
 bool db_get_end_epoch_log_range(uint16_t epoch, long long &fromLogId, long long &length);
 
 

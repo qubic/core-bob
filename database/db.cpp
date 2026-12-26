@@ -1108,6 +1108,13 @@ bool db_has_tick_data(uint32_t tick) {
     return false;
 }
 
+// Slots of computors whose vote was never received are zeroed; don't count them as votes.
+static void appendReceivedVotes(uint32_t tick, const FullTickStruct& full, std::vector<TickVote>& votes) {
+    for (const auto &vote: full.tv) {
+        if (vote.tick == tick) votes.push_back(vote);
+    }
+}
+
 std::vector<TickVote> db_get_tick_votes_from_vtick(uint32_t tick) {
     std::vector<TickVote> votes;
     if (!g_redis) return votes;
@@ -1118,10 +1125,7 @@ std::vector<TickVote> db_get_tick_votes_from_vtick(uint32_t tick) {
             return votes;
         }
 
-        for (const auto &vote: fts.tv) {
-            // Slots of computors whose vote was never received are zeroed; don't count them as votes.
-            if (vote.tick == tick) votes.push_back(vote);
-        }
+        appendReceivedVotes(tick, fts, votes);
         return votes;
     } catch (const std::exception &e) {
         Logger::get()->error("Error in db_get_tick_votes_from_vtick: {}", e.what());
@@ -1140,9 +1144,10 @@ std::vector<TickVote> db_try_to_get_votes(uint32_t tick) {
 }
 
 uint64_t db_get_quorum_unixtime_from_votes(uint32_t tick) {
-    // Get all votes for the tick
-    auto votes = db_try_to_get_votes(tick);
+    return db_get_quorum_unixtime_from_votes(db_try_to_get_votes(tick));
+}
 
+uint64_t db_get_quorum_unixtime_from_votes(const std::vector<TickVote>& votes) {
     if (votes.empty()) {
         return 0;
     }
@@ -1723,6 +1728,22 @@ bool db_try_get_tick_data(uint32_t tick, TickData& data)
     return false;
 }
 
+bool db_try_get_tick_data(uint32_t tick, TickData& data, std::vector<TickVote>& archivedVotes)
+{
+    archivedVotes.clear();
+    if (db_get_tick_data(tick, data)) {
+        return true;
+    }
+    FullTickStruct full;
+    if (db_get_vtick_from_kvrocks(tick, full)) {
+        data = full.td;
+        appendReceivedVotes(tick, full, archivedVotes);
+        return true;
+    }
+    memset((void*)&data, 0, sizeof(TickData));
+    return false;
+}
+
 std::vector<TickVote> db_try_get_tick_vote(uint32_t tick)
 {
     std::vector<TickVote> result;
@@ -2155,9 +2176,12 @@ void db_kvrocks_close() {
 // return true if quorum agree that this tick is empty
 // false also mean unknown, notEnoughData will be true in that case
 bool db_is_tick_empty(uint32_t tick, bool& notEnoughData) {
-    // TODO: refactor and merge this code in log/indexer processors
+    return db_is_tick_empty(db_try_to_get_votes(tick), notEnoughData);
+}
+
+bool db_is_tick_empty(const std::vector<TickVote>& votes, bool& notEnoughData) {
+    // TODO: refactor and merge this code in log processor
     notEnoughData = false;
-    std::vector<TickVote> votes = db_try_to_get_votes(tick);
     if (votes.size() < 225) {
         notEnoughData = true;
         return false;

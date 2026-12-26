@@ -343,7 +343,8 @@ std::string LogEvent::parseToJsonStr() const
     return Json::writeString(wb, root);
 }
 
-Json::Value LogEvent::parseToJsonValueWithExtraData(const TickData& td, const int txIndex) const
+Json::Value LogEvent::parseToJsonValueWithExtraData(const TickData& td, const int txIndex,
+                                                    std::optional<uint64_t> quorumTime) const
 {
     auto root = parseToJson();
     if (td.tick == getTick())
@@ -359,7 +360,7 @@ Json::Value LogEvent::parseToJsonValueWithExtraData(const TickData& td, const in
         time_t t = timegm(&timeinfo);
         root["timestamp"] = Json::UInt64(t);
     } else {
-        root["timestamp"] = db_get_quorum_unixtime_from_votes(getTick());
+        root["timestamp"] = quorumTime ? *quorumTime : db_get_quorum_unixtime_from_votes(getTick());
     }
 
 

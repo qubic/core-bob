@@ -211,14 +211,17 @@ uint16_t resolveEpochForTick(uint32_t tick) {
     return gCurrentProcessingEpoch.load();
 }
 
-bool discardTickDataIfVotedEmpty(uint32_t tick, const LogRangesPerTxInTick& lr, TickData& td) {
+bool discardTickDataIfVotedEmpty(uint32_t tick, const LogRangesPerTxInTick& lr,
+                                 const std::vector<TickVote>& archivedVotes, TickData& td) {
     if (td.epoch == 0) return false; // nothing to discard
     // Transaction logs prove the tick was not empty; skips loading the votes for most ticks.
     for (int i = 0; i < NUMBER_OF_TRANSACTIONS_PER_TICK; ++i) {
         if (lr.fromLogId[i] >= 0 && lr.length[i] > 0) return false;
     }
     bool notEnoughData = false;
-    if (!db_is_tick_empty(tick, notEnoughData)) return false;
+    const bool isEmpty = archivedVotes.empty() ? db_is_tick_empty(tick, notEnoughData)
+                                               : db_is_tick_empty(archivedVotes, notEnoughData);
+    if (!isEmpty) return false;
     td = TickData{};
     return true;
 }
